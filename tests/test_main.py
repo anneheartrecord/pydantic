@@ -3403,6 +3403,66 @@ def test_extra_validator_named() -> None:
     }
 
 
+def test_extra_validator_generic() -> None:
+    T = TypeVar('T')
+
+    class DictAlike(BaseModel, Generic[T]):
+        model_config = ConfigDict(extra='allow')
+        __pydantic_extra__: 'dict[str, T]' = Field(init=False)
+
+    # The type var should be validated against the parametrized argument:
+    m = DictAlike[int](a='1')
+    assert m.__pydantic_extra__ == {'a': 1}
+
+    with pytest.raises(ValidationError) as exc_info:
+        DictAlike[int](a='not_an_int')
+    assert exc_info.value.errors(include_url=False)[0]['type'] == 'int_parsing'
+
+    # And the JSON schema should reflect the parametrized argument instead of `Any`:
+    assert DictAlike[int].model_json_schema() == {
+        'additionalProperties': {'type': 'integer'},
+        'properties': {},
+        'title': 'DictAlike[int]',
+        'type': 'object',
+    }
+
+    class Foo(BaseModel):
+        x: int
+
+    foo_schema = DictAlike[Foo].model_json_schema()
+    assert foo_schema['additionalProperties'] == {'$ref': '#/$defs/Foo'}
+    assert foo_schema['$defs']['Foo'] == {
+        'properties': {'x': {'title': 'X', 'type': 'integer'}},
+        'required': ['x'],
+        'title': 'Foo',
+        'type': 'object',
+    }
+
+
+def test_extra_validator_generic_forward_ref() -> None:
+    T = TypeVar('T')
+
+    class DictAlike(BaseModel, Generic[T]):
+        model_config = ConfigDict(extra='allow')
+        __pydantic_extra__: 'dict[str, Box[T]]' = Field(init=False)
+
+    # Parametrize before `Box` exists, so the extra annotation is rebuilt later:
+    parametrized = DictAlike[int]
+
+    class Box(BaseModel, Generic[T]):
+        value: T
+
+    parametrized.model_rebuild(force=True)
+
+    m = parametrized(a={'value': '1'})
+    assert m.__pydantic_extra__ == {'a': Box[int](value=1)}
+
+    schema = parametrized.model_json_schema()
+    # The type var must be substituted (`Box[int]`), not left as the generic origin (`Box`):
+    box_ref = schema['additionalProperties']['$ref']
+    assert schema['$defs'][box_ref.rsplit('/', 1)[-1]]['properties'] == {'value': {'title': 'Value', 'type': 'integer'}}
+
+
 def test_extra_behavior_not_a_dict() -> None:
     with pytest.raises(PydanticSchemaGenerationError):
 
